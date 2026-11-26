@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: groundwork-rag-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.1"
+      - key: AI_API_KEY
+        sync: false
+      - key: AI_BASE_URL
+        value: https://api-cdn.deploy.com/api/v1
+      - key: CHAT_MODEL
+        value: deepseek-ai/deepseek-v4.1-flash-1017
+      - key: EMBEDDING_MODEL
+        value: local
+      - key: DATABASE_URL
+        value: sqlite:///./data/groundwork.db
+      - key: CORS_ORIGINS
+        sync: false
