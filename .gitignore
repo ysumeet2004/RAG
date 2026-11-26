@@ -12,6 +12,7 @@ dist
 dist-ssr
 *.local
 .env
+.netlify/
 .venv/
 __pycache__/
 .pytest_cache/

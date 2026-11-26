@@ -1,6 +1,9 @@
+import hashlib
 import json
 import logging
 import math
+import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,10 +51,47 @@ def _client() -> OpenAI:
     return OpenAI(api_key=settings.ai_api_key, base_url=settings.ai_base_url)
 
 
+def _lightweight_local_embed(texts: list[str], dims: int = 1024) -> list[list[float]]:
+    """Zero-dependency, low-RAM L2-normalized feature-hashing embedder for constrained hosts."""
+    vectors: list[list[float]] = []
+    for text in texts:
+        vec = [0.0] * dims
+        words = re.findall(r"[a-z0-9]+", text.lower())
+        if not words:
+            vectors.append(vec)
+            continue
+
+        tokens: list[tuple[str, float]] = []
+        counts = Counter(words)
+        for word, freq in counts.items():
+            weight = 1.0 + math.log(freq)
+            tokens.append((f"w:{word}", weight * 2.0))
+            if len(word) >= 4:
+                for i in range(len(word) - 2):
+                    tokens.append((f"c:{word[i : i + 3]}", 0.35))
+        for i in range(len(words) - 1):
+            tokens.append((f"b:{words[i]}_{words[i + 1]}", 1.5))
+
+        for token, weight in tokens:
+            digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
+            idx = int.from_bytes(digest[:4], "little") % dims
+            sign = 1.0 if (digest[4] & 1) == 0 else -1.0
+            vec[idx] += sign * weight
+
+        norm = math.sqrt(sum(v * v for v in vec))
+        if norm > 0:
+            vec = [v / norm for v in vec]
+        vectors.append(vec)
+    return vectors
+
+
 def embed_texts(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
-    if settings.embedding_model.lower() in ["local", "fastembed", "baai/bge-small-en-v1.5"]:
+    model_name = settings.embedding_model.lower()
+    if model_name == "local":
+        return _lightweight_local_embed(texts)
+    if model_name in ["fastembed", "baai/bge-small-en-v1.5"]:
         model = _get_fastembed_model()
         return [list(map(float, emb)) for emb in model.embed(texts)]
     try:
@@ -71,9 +111,8 @@ def embed_texts(texts: list[str]) -> list[list[float]]:
         raise ProviderUnavailableError("Could not connect to the AI provider. Check AI_BASE_URL and try again.") from exc
     except APIError as exc:
         if getattr(exc, "status_code", None) == 404:
-            logger.info("Remote provider lacks embeddings endpoint; falling back to local FastEmbed.")
-            model = _get_fastembed_model()
-            return [list(map(float, emb)) for emb in model.embed(texts)]
+            logger.info("Remote provider lacks embeddings endpoint; falling back to local embedder.")
+            return _lightweight_local_embed(texts)
         logger.warning("Embedding provider request failed: %s", exc)
         raise ProviderUnavailableError("The AI provider could not create embeddings. Check the model settings and try again.") from exc
 
